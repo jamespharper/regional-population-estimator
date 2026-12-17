@@ -1,0 +1,1669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Map Polygon Population Estimator — US Census Blocks + ACS</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Leaflet & Leaflet.draw CSS -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css"
+    crossorigin=""
+  />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <!-- Leaflet, Leaflet.draw, Turf.js (v6.5.0) & shpjs (v4.0.4) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js" crossorigin=""></script>
+
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #090d16;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+      background: #0f172a;
+    }
+
+    .panel-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .panel-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .panel-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+
+    /* Dark-themed Leaflet popups & tooltips */
+    .leaflet-popup-content-wrapper,
+    .leaflet-popup-tip {
+      background: #0f172a;
+      color: #f1f5f9;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+    }
+
+    .leaflet-tooltip {
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      font-size: 11px;
+      padding: 6px 8px;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Keep Leaflet top-right controls cleanly below our custom toolbar */
+    .leaflet-top.leaflet-right {
+      top: 60px;
+      right: 12px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 antialiased">
+  <!-- Full-Viewport Interactive Map -->
+  <div id="map" aria-label="Interactive Population Estimation Map"></div>
+
+  <!-- Top-Right Basemap & Quick Actions Bar -->
+  <div class="fixed top-3 right-3 z-[1000] flex flex-wrap items-center justify-end gap-2">
+    <div class="flex items-center gap-2 rounded-xl bg-slate-950/95 border border-slate-700 px-3 py-1.5 backdrop-blur-md shadow-xl">
+      <label for="basemapSelect" class="text-xs font-semibold text-slate-300">Map</label>
+      <select
+        id="basemapSelect"
+        class="bg-slate-900 text-slate-100 text-xs font-medium rounded-lg px-2 py-1 border border-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-400 cursor-pointer"
+      >
+        <option value="osm">Streets (OSM)</option>
+        <option value="satellite" selected>Satellite + Labels</option>
+        <option value="topo">Topographic</option>
+      </select>
+    </div>
+
+    <button
+      id="toggleBlocksBtn"
+      type="button"
+      class="rounded-xl bg-slate-950/95 hover:bg-slate-800 text-slate-100 border border-slate-700 px-3 py-2 text-xs font-semibold backdrop-blur-md shadow-xl transition cursor-pointer"
+    >
+      Blocks: ON
+    </button>
+  </div>
+
+  <!-- Left Floating Control & Results Panel -->
+  <aside
+    id="sidebar"
+    class="fixed top-16 sm:top-3 left-3 z-[1000] w-[calc(100vw-1.5rem)] sm:w-[400px] max-h-[calc(100vh-5rem)] sm:max-h-[calc(100vh-1.5rem)] flex flex-col rounded-2xl bg-slate-950/95 backdrop-blur-xl border border-slate-700 shadow-2xl overflow-hidden"
+  >
+    <!-- Panel Header -->
+    <div class="px-4 py-3.5 bg-slate-900 border-b border-slate-700/80 flex items-center justify-between gap-2">
+      <div>
+        <div class="text-[10px] font-bold uppercase tracking-widest text-sky-400">
+          US Census Blocks + ACS 5-Year
+        </div>
+        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">
+          Polygon Population Estimator
+        </h1>
+      </div>
+      <button
+        id="togglePanelBtn"
+        type="button"
+        class="rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 px-2.5 py-1 text-xs font-semibold border border-slate-600 transition cursor-pointer shrink-0"
+      >
+        Hide
+      </button>
+    </div>
+
+    <div id="panelBody" class="panel-scroll overflow-y-auto p-4 space-y-4">
+      <!-- Location Search -->
+      <form id="searchForm" class="space-y-1.5">
+        <label for="searchInput" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+          Jump to Location
+        </label>
+        <div class="flex gap-2">
+          <input
+            id="searchInput"
+            type="text"
+            placeholder="City, address, or ZIP (e.g., Nederland, CO)"
+            class="flex-1 min-w-0 rounded-xl bg-slate-900 border border-slate-600 focus:border-sky-400 focus:ring-2 focus:ring-sky-400/30 px-3 py-2 text-xs text-white placeholder-slate-400 outline-none transition"
+          />
+          <button
+            id="searchBtn"
+            type="submit"
+            class="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-semibold text-xs px-3.5 py-2 transition cursor-pointer shrink-0"
+          >
+            Go
+          </button>
+        </div>
+      </form>
+
+      <!-- Drawing & Import Controls -->
+      <div class="rounded-xl bg-slate-900/90 border border-slate-700/80 p-3 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+            1. Draw or Load Area
+          </span>
+          <select
+            id="resolutionSelect"
+            title="Census Geography Resolution"
+            class="bg-slate-950 text-slate-200 text-[11px] rounded-lg px-2 py-1 border border-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-400 cursor-pointer"
+          >
+            <option value="auto" selected>Auto Resolution (Best)</option>
+            <option value="blocks">2020 Census Blocks (Finest)</option>
+            <option value="blockgroups">2020 Block Groups</option>
+            <option value="tracts">2020 Census Tracts</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            id="drawPolyBtn"
+            type="button"
+            class="rounded-xl bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-bold text-xs py-2.5 px-3 shadow-lg transition cursor-pointer"
+          >
+            Draw Polygon
+          </button>
+          <button
+            id="drawRectBtn"
+            type="button"
+            class="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-semibold text-xs py-2.5 px-3 transition cursor-pointer"
+          >
+            Draw Rectangle
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <label
+            for="fileUpload"
+            title="Upload a .geojson/.json file, a zipped Shapefile (.zip), or multi-select .shp + .prj (+ optional .dbf) files together"
+            class="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-medium text-xs py-2 px-3 text-center transition cursor-pointer"
+          >
+            Import GeoJSON / SHP
+            <input
+              id="fileUpload"
+              type="file"
+              accept=".geojson,.json,.zip,.shp,.prj,.dbf,.shx,.cpg"
+              multiple
+              class="hidden"
+            />
+          </label>
+          <button
+            id="clearBtn"
+            type="button"
+            class="rounded-xl bg-slate-900 hover:bg-rose-950/70 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-500/50 font-medium text-xs py-2 px-3 transition cursor-pointer"
+          >
+            Clear Map
+          </button>
+        </div>
+
+        <p class="text-[11px] text-slate-400 leading-relaxed">
+          Draw on the map or import a GeoJSON / Shapefile (<code class="text-slate-300">.zip</code> or <code class="text-slate-300">.shp</code> + <code class="text-slate-300">.prj</code>).
+        </p>
+      </div>
+
+      <!-- Status / Progress Banner -->
+      <div id="statusBox" class="hidden rounded-xl px-3 py-2.5 text-xs border leading-relaxed"></div>
+
+      <!-- Multi-Polygon Selector Card (Visible when imported file has 2+ polygons) -->
+      <div
+        id="polygonSelectorSection"
+        class="hidden rounded-xl bg-slate-900/95 border border-sky-500/40 p-3 space-y-2.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+              Select Polygons to Include
+            </div>
+            <div id="polygonSelectionCount" class="text-[11px] text-slate-400">
+              0 of 0 selected
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              id="selectAllPolysBtn"
+              type="button"
+              class="rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 px-2 py-1 text-[10px] font-semibold transition cursor-pointer"
+            >
+              All
+            </button>
+            <button
+              id="selectNonePolysBtn"
+              type="button"
+              class="rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 px-2 py-1 text-[10px] font-semibold transition cursor-pointer"
+            >
+              None
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="polygonChecklist"
+          class="panel-scroll max-h-48 overflow-y-auto space-y-1.5 pr-1"
+        ></div>
+
+        <button
+          id="recalcSelectedBtn"
+          type="button"
+          class="w-full rounded-xl bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-bold text-xs py-2 px-3 shadow transition cursor-pointer"
+        >
+          Update Estimate
+        </button>
+
+        <p class="text-[10px] text-slate-400 leading-snug">
+          Tip: Click any polygon on the map or toggle checkboxes above, then click <strong>Update Estimate</strong>.
+        </p>
+      </div>
+
+      <!-- Results Section -->
+      <div id="resultsSection" class="hidden space-y-3">
+        <!-- Primary Estimate Card -->
+        <div class="rounded-2xl bg-gradient-to-br from-slate-900 to-slate-900/90 border border-sky-500/50 p-4 shadow-xl space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div id="primaryBadge" class="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                Estimated Resident Population
+              </div>
+              <div id="primaryPop" class="font-mono text-3xl font-extrabold text-white mt-0.5 tracking-tight">
+                --
+              </div>
+            </div>
+            <span
+              id="layerTag"
+              class="rounded-lg bg-sky-950 border border-sky-500/50 text-sky-200 px-2 py-1 text-[10px] font-bold uppercase shrink-0"
+            >
+              Blocks
+            </span>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800">
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2">
+              <div class="text-[10px] text-slate-400 uppercase font-semibold">Area</div>
+              <div id="statArea" class="font-mono text-xs font-bold text-white mt-0.5">--</div>
+            </div>
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2">
+              <div class="text-[10px] text-slate-400 uppercase font-semibold">Housing</div>
+              <div id="statHousing" class="font-mono text-xs font-bold text-white mt-0.5">--</div>
+            </div>
+            <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-2">
+              <div class="text-[10px] text-slate-400 uppercase font-semibold">Density</div>
+              <div id="statDensity" class="font-mono text-xs font-bold text-white mt-0.5">--</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Methodology & Bounds Card -->
+        <div class="rounded-xl bg-slate-900 border border-slate-700/80 p-3 space-y-2 text-xs">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+            Methodology &amp; Bounds
+          </div>
+
+          <div class="flex justify-between items-center py-1 border-b border-slate-800">
+            <span class="text-slate-300">2020 Census (Area-Weighted)</span>
+            <span id="valAreaWeighted" class="font-mono font-bold text-white">--</span>
+          </div>
+
+          <div class="flex justify-between items-center py-1 border-b border-slate-800">
+            <span class="text-slate-300">ACS 5-Yr Growth-Adjusted</span>
+            <span id="valAcsAdjusted" class="font-mono font-bold text-emerald-300">--</span>
+          </div>
+
+          <div class="flex justify-between items-center py-1 border-b border-slate-800">
+            <span class="text-slate-300">Centroid-Inside Method</span>
+            <span id="valCentroid" class="font-mono font-semibold text-amber-300">--</span>
+          </div>
+
+          <div class="flex justify-between items-center py-1">
+            <span class="text-slate-400">Strict Min &ndash; Full-Overlap Max</span>
+            <span id="valBounds" class="font-mono text-[11px] text-slate-300">--</span>
+          </div>
+
+          <div id="acsNote" class="text-[11px] text-slate-400 pt-1 leading-relaxed"></div>
+        </div>
+
+        <!-- Export Buttons -->
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            id="exportCsvBtn"
+            type="button"
+            class="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-semibold text-xs py-2 px-3 transition cursor-pointer"
+          >
+            Download Block CSV
+          </button>
+          <button
+            id="exportGeoJsonBtn"
+            type="button"
+            class="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-semibold text-xs py-2 px-3 transition cursor-pointer"
+          >
+            Export Polygon GeoJSON
+          </button>
+        </div>
+      </div>
+
+      <!-- Data Source & Accuracy Footnote -->
+      <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3 text-[11px] text-slate-400 leading-relaxed space-y-1">
+        <div class="font-semibold text-slate-300">How accuracy is calculated:</div>
+        <p>
+          Queries official <strong class="text-slate-200">U.S. Census Bureau TIGERweb 2020 Census Blocks</strong>, computes exact geometric overlap via Turf.js, and applies latest <strong class="text-slate-200">ACS 5-Year</strong> tract-level growth factors when available.
+        </p>
+        <p class="text-slate-500">
+          In mountain/rural areas where homes sit along roads inside large forest blocks, compare <em>Area-Weighted</em> and <em>Centroid-Inside</em> totals and inspect Satellite view.
+        </p>
+      </div>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =======================================================================
+      // 1. Official U.S. Census Bureau Public Endpoints
+      // =======================================================================
+      const TIGERWEB_TRACTS_BLOCKS =
+        'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Tracts_Blocks/MapServer';
+      const TIGERWEB_STATE_COUNTY =
+        'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer';
+
+      // Cached layer IDs discovered dynamically from TIGERweb metadata (with safe defaults)
+      let discoveredLayers = null;
+      let discoveredCountyLayerId = null;
+
+      // =======================================================================
+      // 2. Application State
+      // =======================================================================
+      let activeDrawHandler = null;
+      let latestAnalysis = null;
+      let currentTargetFeature = null;
+      let importedPolygons = []; // [{ id, label, feature, selected, areaSqMi, layer }]
+      let selectionDirty = false;
+      let importGeneration = 0;
+      let blocksVisible = true;
+      let activeRequestId = 0;
+
+      // =======================================================================
+      // 3. Map & Basemap Initialization
+      // =======================================================================
+      const map = L.map('map', {
+        center: [39.92, -105.45], // Colorado Front Range default
+        zoom: 11,
+        zoomControl: false,
+      });
+
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+      // Basemap tile layers
+      const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap contributors',
+      });
+
+      const satelliteImagery = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri',
+        }
+      );
+
+      const satelliteLabels = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: '',
+        }
+      );
+
+      const satelliteGroup = L.layerGroup([satelliteImagery, satelliteLabels]);
+
+      const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        maxZoom: 17,
+        attribution: '&copy; OpenTopoMap (CC-BY-SA)',
+      });
+
+      let currentBasemap = satelliteGroup;
+      currentBasemap.addTo(map);
+
+      // Overlay feature groups
+      const blocksLayer = L.featureGroup().addTo(map);
+      const drawnItems = L.featureGroup().addTo(map);
+
+      // Leaflet.draw edit toolbar (for adjusting drawn polygon vertices)
+      const drawControl = new L.Control.Draw({
+        position: 'topright',
+        draw: false,
+        edit: {
+          featureGroup: drawnItems,
+          remove: false,
+        },
+      });
+      map.addControl(drawControl);
+
+      // =======================================================================
+      // 4. UI Helpers
+      // =======================================================================
+      function showStatus(type, message) {
+        const box = document.getElementById('statusBox');
+        box.className = 'rounded-xl px-3 py-2.5 text-xs border leading-relaxed';
+        if (type === 'error') {
+          box.classList.add('bg-rose-950/90', 'border-rose-500/60', 'text-rose-100');
+        } else if (type === 'success') {
+          box.classList.add('bg-emerald-950/90', 'border-emerald-500/60', 'text-emerald-100');
+        } else if (type === 'warn') {
+          box.classList.add('bg-amber-950/90', 'border-amber-500/60', 'text-amber-100');
+        } else {
+          box.classList.add('bg-sky-950/90', 'border-sky-500/60', 'text-sky-100');
+        }
+        box.textContent = message;
+        box.classList.remove('hidden');
+      }
+
+      function hideStatus() {
+        document.getElementById('statusBox').classList.add('hidden');
+      }
+
+      function fmtInt(n) {
+        if (!Number.isFinite(n)) return '--';
+        return Math.round(n).toLocaleString('en-US');
+      }
+
+      function fmtDec(n, digits = 2) {
+        if (!Number.isFinite(n)) return '--';
+        return n.toLocaleString('en-US', {
+          minimumFractionDigits: digits,
+          maximumFractionDigits: digits,
+        });
+      }
+
+      function sqMetersToSqMiles(sqm) {
+        return sqm / 2589988.110336;
+      }
+
+      function escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function triggerDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      // =======================================================================
+      // 5. Dynamic TIGERweb Layer Discovery (Prevents Layer-ID Drift)
+      // =======================================================================
+      async function getTigerwebLayers() {
+        if (discoveredLayers) return discoveredLayers;
+
+        // Safe fallback IDs for TIGERweb/Tracts_Blocks MapServer
+        const fallback = {
+          blocks: { id: 10, label: '2020 Blocks', shortTag: 'Blocks' },
+          blockgroups: { id: 8, label: '2020 Block Groups', shortTag: 'Block Groups' },
+          tracts: { id: 6, label: '2020 Tracts', shortTag: 'Tracts' },
+        };
+
+        try {
+          const resp = await fetch(`${TIGERWEB_TRACTS_BLOCKS}?f=json`);
+          if (!resp.ok) {
+            discoveredLayers = fallback;
+            return discoveredLayers;
+          }
+          const data = await resp.json();
+          const layers = Array.isArray(data.layers) ? data.layers : [];
+
+          const findLayer = (regex) => {
+            const matches = layers.filter((l) => regex.test(l.name || ''));
+            if (matches.length === 0) return null;
+            const preferred2020 = matches.find((l) => /2020/i.test(l.name || ''));
+            return (preferred2020 || matches[0]).id;
+          };
+
+          const blocksId = findLayer(/census blocks/i);
+          const bgId = findLayer(/census block groups/i);
+          const tractsId = findLayer(/census tracts/i);
+
+          discoveredLayers = {
+            blocks: {
+              id: blocksId !== null ? blocksId : fallback.blocks.id,
+              label: '2020 Blocks',
+              shortTag: 'Blocks',
+            },
+            blockgroups: {
+              id: bgId !== null ? bgId : fallback.blockgroups.id,
+              label: '2020 Block Groups',
+              shortTag: 'Block Groups',
+            },
+            tracts: {
+              id: tractsId !== null ? tractsId : fallback.tracts.id,
+              label: '2020 Tracts',
+              shortTag: 'Tracts',
+            },
+          };
+        } catch (_err) {
+          discoveredLayers = fallback;
+        }
+
+        return discoveredLayers;
+      }
+
+      async function getCountyLayerId() {
+        if (discoveredCountyLayerId !== null) return discoveredCountyLayerId;
+        try {
+          const resp = await fetch(`${TIGERWEB_STATE_COUNTY}?f=json`);
+          if (resp.ok) {
+            const data = await resp.json();
+            const layers = Array.isArray(data.layers) ? data.layers : [];
+            const exact = layers.find((l) => /^counties$/i.test((l.name || '').trim()));
+            const fuzzy = layers.find((l) => /count/i.test(l.name || ''));
+            if (exact) {
+              discoveredCountyLayerId = exact.id;
+              return discoveredCountyLayerId;
+            }
+            if (fuzzy) {
+              discoveredCountyLayerId = fuzzy.id;
+              return discoveredCountyLayerId;
+            }
+          }
+        } catch (_err) {
+          // Fall back below
+        }
+        discoveredCountyLayerId = 1;
+        return discoveredCountyLayerId;
+      }
+
+      // =======================================================================
+      // 6. Centroid-Based Census County Lookup (For Accurate Polygon Labels)
+      // =======================================================================
+      function getPolygonReferencePoint(feature) {
+        try {
+          const centroid = turf.centroid(feature);
+          if (turf.booleanPointInPolygon(centroid, feature)) {
+            return centroid.geometry.coordinates;
+          }
+        } catch (_err) {
+          // Fallback to guaranteed interior point
+        }
+        const pt = turf.pointOnFeature(feature);
+        return pt.geometry.coordinates;
+      }
+
+      async function lookupCountyByCentroid(feature) {
+        try {
+          const countyLayerId = await getCountyLayerId();
+          const [lon, lat] = getPolygonReferencePoint(feature);
+          const params = new URLSearchParams({
+            f: 'json',
+            geometry: `${lon},${lat}`,
+            geometryType: 'esriGeometryPoint',
+            inSR: '4326',
+            spatialRel: 'esriSpatialRelIntersects',
+            outFields: 'NAME,BASENAME',
+            returnGeometry: 'false',
+          });
+
+          const resp = await fetch(
+            `${TIGERWEB_STATE_COUNTY}/${countyLayerId}/query?${params.toString()}`
+          );
+          if (!resp.ok) return null;
+          const data = await resp.json();
+          const hit = Array.isArray(data.features) && data.features[0];
+          const attrs = hit && hit.attributes;
+          return (attrs && (attrs.NAME || attrs.BASENAME)) || null;
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      async function resolvePolygonCountyLabels(items, generation) {
+        await Promise.all(
+          items.map(async (item) => {
+            const countyName = await lookupCountyByCentroid(item.feature);
+            if (generation !== importGeneration || !countyName) return;
+
+            item.label = `${countyName} (#${item.id + 1})`;
+            const titleEl = document.getElementById(`poly-title-${item.id}`);
+            if (titleEl) {
+              titleEl.textContent = item.label;
+              titleEl.title = item.label;
+            }
+            updatePolygonLayerVisual(item);
+          })
+        );
+      }
+
+      // =======================================================================
+      // 7. Polygon Extraction, Merging & Multi-Polygon Selection
+      // =======================================================================
+      function extractPolygonFeatures(geojson) {
+        const polys = [];
+
+        function pushGeometry(geom, props) {
+          if (!geom) return;
+          if (geom.type === 'Polygon') {
+            polys.push({
+              type: 'Feature',
+              properties: props || {},
+              geometry: geom,
+            });
+          } else if (geom.type === 'MultiPolygon') {
+            // Split MultiPolygon into individually selectable Polygon features
+            geom.coordinates.forEach((polyCoords) => {
+              polys.push({
+                type: 'Feature',
+                properties: props || {},
+                geometry: { type: 'Polygon', coordinates: polyCoords },
+              });
+            });
+          } else if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) {
+            geom.geometries.forEach((g) => pushGeometry(g, props));
+          }
+        }
+
+        function walk(obj) {
+          if (!obj) return;
+          if (Array.isArray(obj)) {
+            obj.forEach(walk);
+          } else if (obj.type === 'FeatureCollection' && Array.isArray(obj.features)) {
+            obj.features.forEach((f) => pushGeometry(f.geometry, f.properties));
+          } else if (obj.type === 'Feature') {
+            pushGeometry(obj.geometry, obj.properties);
+          } else if (obj.type === 'Polygon' || obj.type === 'MultiPolygon' || obj.type === 'GeometryCollection') {
+            pushGeometry(obj, {});
+          }
+        }
+
+        walk(geojson);
+        return polys;
+      }
+
+      function getFallbackPolygonLabel(feature, index) {
+        const props = feature.properties || {};
+        const keys = ['NAME', 'Name', 'name', 'DISTRICT', 'District', 'LABEL', 'Label', 'TITLE'];
+        for (const k of keys) {
+          const val = props[k];
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            return `${String(val).trim()} (#${index + 1})`;
+          }
+        }
+        return `Polygon #${index + 1}`;
+      }
+
+      function combinePolygonsToFeature(features) {
+        if (!features || features.length === 0) return null;
+        if (features.length === 1) return features[0];
+
+        const coords = [];
+        features.forEach((f) => {
+          if (f.geometry.type === 'Polygon') {
+            coords.push(f.geometry.coordinates);
+          } else if (f.geometry.type === 'MultiPolygon') {
+            f.geometry.coordinates.forEach((c) => coords.push(c));
+          }
+        });
+
+        return {
+          type: 'Feature',
+          properties: {
+            name: `Combined (${features.length} polygons)`,
+          },
+          geometry: {
+            type: 'MultiPolygon',
+            coordinates: coords,
+          },
+        };
+      }
+
+      function clearImportedPolygons() {
+        importGeneration += 1;
+        importedPolygons = [];
+        selectionDirty = false;
+        document.getElementById('polygonSelectorSection').classList.add('hidden');
+        document.getElementById('polygonChecklist').innerHTML = '';
+      }
+
+      function updatePolygonLayerVisual(item) {
+        if (!item.layer) return;
+        item.layer.setStyle({
+          color: item.selected ? '#38bdf8' : '#64748b',
+          weight: item.selected ? 3 : 2,
+          dashArray: item.selected ? null : '6 6',
+          fillColor: item.selected ? '#38bdf8' : '#475569',
+          fillOpacity: item.selected ? 0.14 : 0.04,
+        });
+
+        const statusText = item.selected ? 'Included (click to exclude)' : 'Excluded (click to include)';
+        item.layer.unbindTooltip();
+        item.layer.bindTooltip(
+          `<strong>${escapeHtml(item.label)}</strong><br/>${fmtDec(item.areaSqMi, 2)} sq mi &bull; ${statusText}`,
+          { sticky: true }
+        );
+      }
+
+      function updateSelectionHeader() {
+        const selectedCount = importedPolygons.filter((p) => p.selected).length;
+        document.getElementById('polygonSelectionCount').textContent =
+          `${selectedCount} of ${importedPolygons.length} selected`;
+
+        const btn = document.getElementById('recalcSelectedBtn');
+        if (selectionDirty) {
+          btn.textContent = `Update Estimate (${selectedCount} Selected)`;
+          btn.classList.remove('bg-sky-500', 'hover:bg-sky-400');
+          btn.classList.add('bg-amber-400', 'hover:bg-amber-300');
+        } else {
+          btn.textContent = 'Update Estimate';
+          btn.classList.remove('bg-amber-400', 'hover:bg-amber-300');
+          btn.classList.add('bg-sky-500', 'hover:bg-sky-400');
+        }
+      }
+
+      function togglePolygonItem(id, explicitState) {
+        const item = importedPolygons.find((p) => p.id === id);
+        if (!item) return;
+        item.selected = typeof explicitState === 'boolean' ? explicitState : !item.selected;
+        selectionDirty = true;
+
+        const cb = document.getElementById(`poly-cb-${item.id}`);
+        if (cb) cb.checked = item.selected;
+
+        updatePolygonLayerVisual(item);
+        updateSelectionHeader();
+      }
+
+      function renderPolygonChecklist() {
+        const listEl = document.getElementById('polygonChecklist');
+        listEl.innerHTML = '';
+
+        importedPolygons.forEach((item) => {
+          const row = document.createElement('div');
+          row.className =
+            'flex items-center justify-between gap-2 rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-2';
+
+          const left = document.createElement('label');
+          left.className = 'flex items-center gap-2 min-w-0 flex-1 cursor-pointer';
+
+          const cb = document.createElement('input');
+          cb.id = `poly-cb-${item.id}`;
+          cb.type = 'checkbox';
+          cb.checked = item.selected;
+          cb.className = 'w-4 h-4 rounded accent-sky-400 shrink-0 cursor-pointer';
+          cb.addEventListener('change', () => {
+            togglePolygonItem(item.id, cb.checked);
+          });
+
+          const info = document.createElement('div');
+          info.className = 'min-w-0 flex-1';
+
+          const titleEl = document.createElement('div');
+          titleEl.id = `poly-title-${item.id}`;
+          titleEl.className = 'text-xs font-semibold text-slate-100 truncate';
+          titleEl.textContent = item.label;
+          titleEl.title = item.label;
+
+          const subEl = document.createElement('div');
+          subEl.className = 'text-[10px] font-mono text-slate-400';
+          subEl.textContent = `${fmtDec(item.areaSqMi, 2)} sq mi`;
+
+          info.appendChild(titleEl);
+          info.appendChild(subEl);
+          left.appendChild(cb);
+          left.appendChild(info);
+
+          const zoomBtn = document.createElement('button');
+          zoomBtn.type = 'button';
+          zoomBtn.className =
+            'rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2 py-1 text-[10px] font-semibold shrink-0 transition cursor-pointer';
+          zoomBtn.textContent = 'Zoom';
+          zoomBtn.addEventListener('click', () => {
+            if (item.layer) {
+              map.fitBounds(item.layer.getBounds(), { padding: [60, 60] });
+            }
+          });
+
+          row.appendChild(left);
+          row.appendChild(zoomBtn);
+          listEl.appendChild(row);
+        });
+
+        updateSelectionHeader();
+      }
+
+      async function analyzeSelectedPolygons() {
+        const selected = importedPolygons.filter((p) => p.selected).map((p) => p.feature);
+        if (selected.length === 0) {
+          blocksLayer.clearLayers();
+          document.getElementById('resultsSection').classList.add('hidden');
+          showStatus('warn', 'Select at least one polygon to calculate a population estimate.');
+          return;
+        }
+        selectionDirty = false;
+        updateSelectionHeader();
+        const combined = combinePolygonsToFeature(selected);
+        await analyzeTargetFeature(combined);
+      }
+
+      // =======================================================================
+      // 8. Query U.S. Census TIGERweb & Compute Exact Turf.js Overlap
+      // =======================================================================
+      async function fetchCensusGeometries(layerId, bbox) {
+        const [minLon, minLat, maxLon, maxLat] = bbox;
+        const allFeatures = [];
+        let offset = 0;
+        const pageSize = 1000;
+        const maxPages = 12; // Guard against massive accidental nationwide boxes
+
+        for (let page = 0; page < maxPages; page++) {
+          const params = new URLSearchParams({
+            f: 'geojson',
+            geometry: `${minLon},${minLat},${maxLon},${maxLat}`,
+            geometryType: 'esriGeometryEnvelope',
+            inSR: '4326',
+            outSR: '4326',
+            spatialRel: 'esriSpatialRelIntersects',
+            outFields: 'GEOID,STATE,COUNTY,TRACT,BLKGRP,BLOCK,POP100,HU100,AREALAND',
+            returnGeometry: 'true',
+            resultOffset: String(offset),
+            resultRecordCount: String(pageSize),
+          });
+
+          const resp = await fetch(`${TIGERWEB_TRACTS_BLOCKS}/${layerId}/query?${params.toString()}`);
+          if (!resp.ok) {
+            throw new Error(`Census TIGERweb returned HTTP ${resp.status}`);
+          }
+
+          const data = await resp.json();
+          if (data.error) {
+            throw new Error(data.error.message || 'Census TIGERweb query error');
+          }
+
+          const batch = Array.isArray(data.features) ? data.features : [];
+          allFeatures.push(...batch);
+
+          if (batch.length < pageSize) {
+            break;
+          }
+          offset += batch.length;
+        }
+
+        return allFeatures;
+      }
+
+      // Fetch ACS 5-Year tract population to compute a tract-level growth factor vs 2020 Decennial
+      async function fetchAcsGrowthFactor(matchedUnits) {
+        try {
+          // Group 2020 population by state+county and track unique tract keys
+          const countyMap = new Map(); // "SS_CCC" -> Set(TRACT)
+          const decennialByTract = new Map(); // "SSCCCTTTTTT" -> pop2020
+
+          matchedUnits.forEach((u) => {
+            const p = u.props;
+            const st = p.STATE ? String(p.STATE).padStart(2, '0') : '';
+            const co = p.COUNTY ? String(p.COUNTY).padStart(3, '0') : '';
+            const tr = p.TRACT ? String(p.TRACT).padStart(6, '0') : '';
+            if (!st || !co || !tr) return;
+
+            const scKey = `${st}_${co}`;
+            if (!countyMap.has(scKey)) countyMap.set(scKey, new Set());
+            countyMap.get(scKey).add(tr);
+
+            const tractKey = `${st}${co}${tr}`;
+            decennialByTract.set(tractKey, (decennialByTract.get(tractKey) || 0) + u.pop2020);
+          });
+
+          if (countyMap.size === 0 || countyMap.size > 10) {
+            return null;
+          }
+
+          // Try latest ACS 5-Year releases in order
+          const years = [2024, 2023, 2022];
+          let acsYearUsed = null;
+          const acsByTract = new Map();
+
+          for (const yr of years) {
+            let yearOk = true;
+            acsByTract.clear();
+
+            for (const [scKey, tractsSet] of countyMap.entries()) {
+              const [st, co] = scKey.split('_');
+              const url = `https://api.census.gov/data/${yr}/acs/acs5?get=B01003_001E&for=tract:*&in=state:${st}%20county:${co}`;
+              const resp = await fetch(url);
+              if (!resp.ok) {
+                yearOk = false;
+                break;
+              }
+              const rows = await resp.json();
+              if (!Array.isArray(rows) || rows.length < 2) {
+                yearOk = false;
+                break;
+              }
+              for (let i = 1; i < rows.length; i++) {
+                const [popStr, rSt, rCo, rTr] = rows[i];
+                if (tractsSet.has(rTr)) {
+                  const val = Number(popStr);
+                  if (Number.isFinite(val) && val >= 0) {
+                    acsByTract.set(`${rSt}${rCo}${rTr}`, val);
+                  }
+                }
+              }
+            }
+
+            if (yearOk && acsByTract.size > 0) {
+              acsYearUsed = yr;
+              break;
+            }
+          }
+
+          if (!acsYearUsed || acsByTract.size === 0) return null;
+
+          // Fetch 2020 Decennial tract totals for those exact same tracts for an apples-to-apples ratio
+          const decTractTotals = new Map();
+          for (const [scKey, tractsSet] of countyMap.entries()) {
+            const [st, co] = scKey.split('_');
+            const url = `https://api.census.gov/data/2020/dec/pl?get=P1_001N&for=tract:*&in=state:${st}%20county:${co}`;
+            const resp = await fetch(url);
+            if (!resp.ok) return null;
+            const rows = await resp.json();
+            for (let i = 1; i < rows.length; i++) {
+              const [popStr, rSt, rCo, rTr] = rows[i];
+              if (tractsSet.has(rTr)) {
+                const val = Number(popStr);
+                if (Number.isFinite(val) && val > 0) {
+                  decTractTotals.set(`${rSt}${rCo}${rTr}`, val);
+                }
+              }
+            }
+          }
+
+          let sumAcs = 0;
+          let sumDec = 0;
+          acsByTract.forEach((acsVal, tractKey) => {
+            const decVal = decTractTotals.get(tractKey);
+            if (decVal && decVal > 0) {
+              sumAcs += acsVal;
+              sumDec += decVal;
+            }
+          });
+
+          if (sumDec <= 0) return null;
+          const factor = sumAcs / sumDec;
+          if (!Number.isFinite(factor) || factor < 0.4 || factor > 2.5) return null;
+
+          return {
+            year: acsYearUsed,
+            factor,
+            tractCount: acsByTract.size,
+          };
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function getBlockFillColor(pop) {
+        if (pop <= 0) return '#334155';
+        if (pop < 10) return '#0284c7';
+        if (pop < 40) return '#0ea5e9';
+        if (pop < 100) return '#f59e0b';
+        return '#ef4444';
+      }
+
+      async function analyzeTargetFeature(targetFeature) {
+        if (!targetFeature) return;
+        currentTargetFeature = targetFeature;
+        const reqId = ++activeRequestId;
+
+        const targetAreaSqM = turf.area(targetFeature);
+        const targetAreaSqMi = sqMetersToSqMiles(targetAreaSqM);
+
+        if (targetAreaSqMi <= 0) {
+          showStatus('error', 'Polygon area is zero. Please draw or load a valid polygon.');
+          return;
+        }
+
+        if (targetAreaSqMi > 25000) {
+          showStatus('warn', `Area is very large (${fmtDec(targetAreaSqMi, 0)} sq mi). Switching to Census Tracts.`);
+        }
+
+        const layers = await getTigerwebLayers();
+        const resChoice = document.getElementById('resolutionSelect').value;
+        let chosenLayer = layers.blocks;
+
+        if (resChoice === 'blocks') {
+          chosenLayer = layers.blocks;
+        } else if (resChoice === 'blockgroups') {
+          chosenLayer = layers.blockgroups;
+        } else if (resChoice === 'tracts') {
+          chosenLayer = layers.tracts;
+        } else {
+          // Auto resolution balances finest detail with browser speed
+          if (targetAreaSqMi <= 65) {
+            chosenLayer = layers.blocks;
+          } else if (targetAreaSqMi <= 500) {
+            chosenLayer = layers.blockgroups;
+          } else {
+            chosenLayer = layers.tracts;
+          }
+        }
+
+        showStatus(
+          'info',
+          `Querying U.S. Census Bureau ${chosenLayer.label} for ${fmtDec(targetAreaSqMi, 2)} sq mi area...`
+        );
+
+        try {
+          const bbox = turf.bbox(targetFeature);
+          const rawFeatures = await fetchCensusGeometries(chosenLayer.id, bbox);
+
+          if (reqId !== activeRequestId) return; // Superseded by newer request
+
+          if (rawFeatures.length === 0) {
+            blocksLayer.clearLayers();
+            document.getElementById('resultsSection').classList.add('hidden');
+            showStatus(
+              'warn',
+              'No U.S. Census features found in this area. Make sure the polygon is inside the United States.'
+            );
+            return;
+          }
+
+          showStatus(
+            'info',
+            `Computing exact polygon overlap across ${rawFeatures.length.toLocaleString()} Census ${chosenLayer.shortTag.toLowerCase()}...`
+          );
+
+          // Let the browser paint the status update before heavy Turf.js intersection loop
+          await new Promise((r) => setTimeout(r, 20));
+          if (reqId !== activeRequestId) return;
+
+          blocksLayer.clearLayers();
+
+          let weightedPop = 0;
+          let weightedHu = 0;
+          let centroidPop = 0;
+          let strictMinPop = 0;
+          let fullOverlapMaxPop = 0;
+          const matchedUnits = [];
+
+          for (let i = 0; i < rawFeatures.length; i++) {
+            const unit = rawFeatures[i];
+            if (!unit.geometry) continue;
+
+            let overlap = null;
+            try {
+              overlap = turf.intersect(targetFeature, unit);
+            } catch (_err) {
+              continue;
+            }
+            if (!overlap) continue;
+
+            const unitArea = turf.area(unit);
+            const overlapArea = turf.area(overlap);
+            if (unitArea <= 0 || overlapArea <= 0) continue;
+
+            const ratio = Math.min(1, Math.max(0, overlapArea / unitArea));
+            if (ratio < 0.0005) continue; // Ignore microscopic boundary slivers
+
+            const props = unit.properties || {};
+            const pop2020 = Number(props.POP100) || 0;
+            const hu2020 = Number(props.HU100) || 0;
+
+            const wPop = pop2020 * ratio;
+            const wHu = hu2020 * ratio;
+
+            weightedPop += wPop;
+            weightedHu += wHu;
+            fullOverlapMaxPop += pop2020;
+
+            if (ratio >= 0.995) {
+              strictMinPop += pop2020;
+            }
+
+            let centroidIn = false;
+            try {
+              const refPt = turf.point(getPolygonReferencePoint(unit));
+              centroidIn = turf.booleanPointInPolygon(refPt, targetFeature);
+            } catch (_e) {
+              centroidIn = ratio >= 0.5;
+            }
+            if (centroidIn) {
+              centroidPop += pop2020;
+            }
+
+            matchedUnits.push({
+              geoid: props.GEOID || `Unit-${i + 1}`,
+              props,
+              pop2020,
+              hu2020,
+              ratio,
+              weightedPop: wPop,
+              weightedHu: wHu,
+              centroidIn,
+            });
+
+            // Add intersecting unit to visual map overlay
+            const geoLayer = L.geoJSON(unit, {
+              style: {
+                color: '#94a3b8',
+                weight: 0.7,
+                fillColor: getBlockFillColor(pop2020),
+                fillOpacity: pop2020 > 0 ? 0.35 : 0.08,
+              },
+            });
+
+            geoLayer.bindTooltip(
+              `<div class="space-y-0.5">
+                <div class="font-bold text-sky-300">GEOID: ${escapeHtml(props.GEOID || 'N/A')}</div>
+                <div>2020 Pop: <strong>${fmtInt(pop2020)}</strong> &bull; Housing: <strong>${fmtInt(hu2020)}</strong></div>
+                <div>Overlap: <strong>${(ratio * 100).toFixed(1)}%</strong> &bull; Weighted: <strong>${wPop.toFixed(1)}</strong></div>
+              </div>`,
+              { sticky: true }
+            );
+
+            blocksLayer.addLayer(geoLayer);
+          }
+
+          if (!blocksVisible && map.hasLayer(blocksLayer)) {
+            map.removeLayer(blocksLayer);
+          } else if (blocksVisible && !map.hasLayer(blocksLayer)) {
+            blocksLayer.addTo(map);
+          }
+
+          // Update results immediately with 2020 Census numbers while ACS loads
+          const density = targetAreaSqMi > 0 ? weightedPop / targetAreaSqMi : 0;
+
+          latestAnalysis = {
+            layerLabel: chosenLayer.label,
+            shortTag: chosenLayer.shortTag,
+            areaSqMi: targetAreaSqMi,
+            weightedPop,
+            weightedHu,
+            centroidPop,
+            strictMinPop,
+            fullOverlapMaxPop,
+            acsAdjustedPop: null,
+            acsInfo: null,
+            units: matchedUnits,
+          };
+
+          renderResults(latestAnalysis);
+
+          showStatus(
+            'success',
+            `Analyzed ${matchedUnits.length.toLocaleString()} intersecting ${chosenLayer.shortTag.toLowerCase()}. Checking ACS 5-Year growth factor...`
+          );
+
+          // Query ACS 5-Year tract growth adjustment in background
+          const acsInfo = await fetchAcsGrowthFactor(matchedUnits);
+          if (reqId !== activeRequestId) return;
+
+          if (acsInfo) {
+            latestAnalysis.acsInfo = acsInfo;
+            latestAnalysis.acsAdjustedPop = weightedPop * acsInfo.factor;
+            renderResults(latestAnalysis);
+          } else {
+            document.getElementById('valAcsAdjusted').textContent = 'Unavailable';
+            document.getElementById('acsNote').textContent =
+              'Showing 2020 Decennial Census exact area-weighted total (ACS tract adjustment unavailable for this selection).';
+          }
+
+          showStatus(
+            'success',
+            `Complete: ${matchedUnits.length.toLocaleString()} intersecting ${chosenLayer.shortTag.toLowerCase()} analyzed.`
+          );
+        } catch (err) {
+          if (reqId !== activeRequestId) return;
+          showStatus('error', `Census query failed: ${err.message || err}`);
+        }
+      }
+
+      function renderResults(res) {
+        document.getElementById('resultsSection').classList.remove('hidden');
+
+        const primaryVal = res.acsAdjustedPop !== null ? res.acsAdjustedPop : res.weightedPop;
+        const density = res.areaSqMi > 0 ? primaryVal / res.areaSqMi : 0;
+
+        document.getElementById('primaryBadge').textContent =
+          res.acsAdjustedPop !== null
+            ? `Estimated Population (${res.acsInfo.year} ACS-Adjusted)`
+            : 'Estimated Population (2020 Census)';
+        document.getElementById('primaryPop').textContent = fmtInt(primaryVal);
+        document.getElementById('layerTag').textContent = res.shortTag;
+
+        document.getElementById('statArea').textContent = `${fmtDec(res.areaSqMi, 2)} mi²`;
+        document.getElementById('statHousing').textContent = fmtInt(res.weightedHu);
+        document.getElementById('statDensity').textContent = `${fmtDec(density, 1)}/mi²`;
+
+        document.getElementById('valAreaWeighted').textContent = fmtInt(res.weightedPop);
+        document.getElementById('valCentroid').textContent = fmtInt(res.centroidPop);
+        document.getElementById('valBounds').textContent = `${fmtInt(res.strictMinPop)} – ${fmtInt(res.fullOverlapMaxPop)}`;
+
+        if (res.acsAdjustedPop !== null && res.acsInfo) {
+          const pct = (res.acsInfo.factor - 1) * 100;
+          const sign = pct >= 0 ? '+' : '';
+          document.getElementById('valAcsAdjusted').textContent = fmtInt(res.acsAdjustedPop);
+          document.getElementById('acsNote').textContent =
+            `Applied ${res.acsInfo.year} ACS 5-Year tract growth factor (${sign}${pct.toFixed(1)}% across ${res.acsInfo.tractCount} tract${res.acsInfo.tractCount === 1 ? '' : 's'}).`;
+        } else {
+          document.getElementById('valAcsAdjusted').textContent = 'Checking...';
+          document.getElementById('acsNote').textContent = '';
+        }
+      }
+
+      // =======================================================================
+      // 9. Leaflet.draw Event Handlers
+      // =======================================================================
+      map.on(L.Draw.Event.CREATED, (event) => {
+        clearImportedPolygons();
+        drawnItems.clearLayers();
+        const layer = event.layer;
+        layer.setStyle({
+          color: '#38bdf8',
+          weight: 3,
+          fillColor: '#38bdf8',
+          fillOpacity: 0.14,
+        });
+        drawnItems.addLayer(layer);
+        activeDrawHandler = null;
+        analyzeTargetFeature(layer.toGeoJSON());
+      });
+
+      map.on(L.Draw.Event.EDITED, () => {
+        if (importedPolygons.length > 0) return;
+        const layers = drawnItems.getLayers();
+        if (layers.length > 0) {
+          analyzeTargetFeature(layers[0].toGeoJSON());
+        }
+      });
+
+      // =======================================================================
+      // 10. File Upload Handler (GeoJSON, Zipped Shapefile, or .shp + .prj + .dbf)
+      // =======================================================================
+      async function parseUploadedFiles(fileList) {
+        const files = Array.from(fileList);
+        if (files.length === 0) return null;
+
+        // 1. GeoJSON / JSON
+        const geojsonFile = files.find((f) => /\.(geojson|json)$/i.test(f.name));
+        if (geojsonFile) {
+          const text = await geojsonFile.text();
+          return JSON.parse(text);
+        }
+
+        // 2. Zipped Shapefile (.zip)
+        const zipFile = files.find((f) => /\.zip$/i.test(f.name));
+        if (zipFile) {
+          const buf = await zipFile.arrayBuffer();
+          return await shp(buf);
+        }
+
+        // 3. Raw Shapefile components (.shp + optional .prj + optional .dbf)
+        const shpFile = files.find((f) => /\.shp$/i.test(f.name));
+        if (shpFile) {
+          const prjFile = files.find((f) => /\.prj$/i.test(f.name));
+          const dbfFile = files.find((f) => /\.dbf$/i.test(f.name));
+
+          const shpBuf = await shpFile.arrayBuffer();
+          const prjText = prjFile ? await prjFile.text() : undefined;
+
+          const geometries = shp.parseShp(shpBuf, prjText);
+          if (dbfFile) {
+            const dbfBuf = await dbfFile.arrayBuffer();
+            const properties = shp.parseDbf(dbfBuf);
+            return shp.combine([geometries, properties]);
+          }
+
+          return {
+            type: 'FeatureCollection',
+            features: geometries.map((g) => ({
+              type: 'Feature',
+              properties: {},
+              geometry: g,
+            })),
+          };
+        }
+
+        throw new Error(
+          'Unsupported file format. Please upload a .geojson, a zipped Shapefile (.zip), or select .shp and .prj files together.'
+        );
+      }
+
+      document.getElementById('fileUpload').addEventListener('change', async (e) => {
+        const files = e.target.files;
+        if (!files || files.length === 0) return;
+
+        showStatus('info', 'Reading and projecting boundary file...');
+
+        try {
+          const geojson = await parseUploadedFiles(files);
+          const polys = extractPolygonFeatures(geojson);
+
+          if (polys.length === 0) {
+            throw new Error('No polygon features were found in the uploaded file.');
+          }
+
+          // Sanity-check coordinates (catches missing .prj on projected State Plane shapefiles)
+          const [minX, minY, maxX, maxY] = turf.bbox(combinePolygonsToFeature(polys));
+          if (Math.abs(minX) > 180 || Math.abs(maxX) > 180 || Math.abs(minY) > 90 || Math.abs(maxY) > 90) {
+            throw new Error(
+              'Coordinates are not in latitude/longitude (WGS84). When uploading a .shp file, please also select its companion .prj file (or upload a .zip containing all shapefile files).'
+            );
+          }
+
+          clearImportedPolygons();
+          drawnItems.clearLayers();
+          blocksLayer.clearLayers();
+
+          if (polys.length === 1) {
+            const singleLayer = L.geoJSON(polys[0], {
+              style: {
+                color: '#38bdf8',
+                weight: 3,
+                fillColor: '#38bdf8',
+                fillOpacity: 0.14,
+              },
+            });
+            singleLayer.eachLayer((l) => drawnItems.addLayer(l));
+            map.fitBounds(drawnItems.getBounds(), { padding: [50, 50] });
+            await analyzeTargetFeature(polys[0]);
+          } else {
+            // Multiple polygons: make each selectable in the checklist and directly on the map
+            const gen = importGeneration;
+            importedPolygons = polys.map((feat, idx) => {
+              const areaSqMi = sqMetersToSqMiles(turf.area(feat));
+              const item = {
+                id: idx,
+                label: getFallbackPolygonLabel(feat, idx),
+                feature: feat,
+                selected: true,
+                areaSqMi,
+                layer: null,
+              };
+
+              const polyLayer = L.geoJSON(feat, {
+                style: {
+                  color: '#38bdf8',
+                  weight: 3,
+                  fillColor: '#38bdf8',
+                  fillOpacity: 0.14,
+                },
+              });
+
+              polyLayer.on('click', () => {
+                togglePolygonItem(item.id);
+              });
+
+              item.layer = polyLayer;
+              updatePolygonLayerVisual(item);
+              drawnItems.addLayer(polyLayer);
+              return item;
+            });
+
+            document.getElementById('polygonSelectorSection').classList.remove('hidden');
+            renderPolygonChecklist();
+            map.fitBounds(drawnItems.getBounds(), { padding: [50, 50] });
+
+            // Resolve true county names from each polygon's interior centroid in the background
+            resolvePolygonCountyLabels(importedPolygons, gen);
+
+            showStatus(
+              'info',
+              `Loaded ${importedPolygons.length} selectable polygons. Calculating combined estimate...`
+            );
+            await analyzeSelectedPolygons();
+          }
+        } catch (err) {
+          showStatus('error', err.message || 'Unable to import file.');
+        } finally {
+          e.target.value = '';
+        }
+      });
+
+      // =======================================================================
+      // 11. Button & Control Event Listeners
+      // =======================================================================
+      document.getElementById('basemapSelect').addEventListener('change', (e) => {
+        if (currentBasemap && map.hasLayer(currentBasemap)) {
+          map.removeLayer(currentBasemap);
+        }
+        const val = e.target.value;
+        if (val === 'osm') currentBasemap = osmLayer;
+        else if (val === 'topo') currentBasemap = topoLayer;
+        else currentBasemap = satelliteGroup;
+        currentBasemap.addTo(map);
+      });
+
+      document.getElementById('toggleBlocksBtn').addEventListener('click', (e) => {
+        blocksVisible = !blocksVisible;
+        if (blocksVisible) {
+          blocksLayer.addTo(map);
+          e.currentTarget.textContent = 'Blocks: ON';
+        } else {
+          map.removeLayer(blocksLayer);
+          e.currentTarget.textContent = 'Blocks: OFF';
+        }
+      });
+
+      let panelCollapsed = false;
+      document.getElementById('togglePanelBtn').addEventListener('click', (e) => {
+        panelCollapsed = !panelCollapsed;
+        document.getElementById('panelBody').classList.toggle('hidden', panelCollapsed);
+        e.currentTarget.textContent = panelCollapsed ? 'Show' : 'Hide';
+      });
+
+      document.getElementById('drawPolyBtn').addEventListener('click', () => {
+        if (activeDrawHandler) activeDrawHandler.disable();
+        activeDrawHandler = new L.Draw.Polygon(map, {
+          allowIntersection: false,
+          showArea: true,
+          shapeOptions: { color: '#38bdf8', weight: 3 },
+        });
+        activeDrawHandler.enable();
+        showStatus('info', 'Click points on the map to outline your polygon. Click the first point to finish.');
+      });
+
+      document.getElementById('drawRectBtn').addEventListener('click', () => {
+        if (activeDrawHandler) activeDrawHandler.disable();
+        activeDrawHandler = new L.Draw.Rectangle(map, {
+          shapeOptions: { color: '#38bdf8', weight: 3 },
+        });
+        activeDrawHandler.enable();
+        showStatus('info', 'Click and drag on the map to draw a rectangle.');
+      });
+
+      document.getElementById('clearBtn').addEventListener('click', () => {
+        if (activeDrawHandler) {
+          activeDrawHandler.disable();
+          activeDrawHandler = null;
+        }
+        activeRequestId += 1;
+        clearImportedPolygons();
+        drawnItems.clearLayers();
+        blocksLayer.clearLayers();
+        currentTargetFeature = null;
+        latestAnalysis = null;
+        document.getElementById('resultsSection').classList.add('hidden');
+        hideStatus();
+      });
+
+      document.getElementById('resolutionSelect').addEventListener('change', () => {
+        if (currentTargetFeature) {
+          analyzeTargetFeature(currentTargetFeature);
+        }
+      });
+
+      document.getElementById('selectAllPolysBtn').addEventListener('click', () => {
+        importedPolygons.forEach((p) => {
+          p.selected = true;
+          const cb = document.getElementById(`poly-cb-${p.id}`);
+          if (cb) cb.checked = true;
+          updatePolygonLayerVisual(p);
+        });
+        selectionDirty = true;
+        updateSelectionHeader();
+      });
+
+      document.getElementById('selectNonePolysBtn').addEventListener('click', () => {
+        importedPolygons.forEach((p) => {
+          p.selected = false;
+          const cb = document.getElementById(`poly-cb-${p.id}`);
+          if (cb) cb.checked = false;
+          updatePolygonLayerVisual(p);
+        });
+        selectionDirty = true;
+        updateSelectionHeader();
+      });
+
+      document.getElementById('recalcSelectedBtn').addEventListener('click', () => {
+        analyzeSelectedPolygons();
+      });
+
+      // Location Search via OpenStreetMap Nominatim
+      document.getElementById('searchForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const query = document.getElementById('searchInput').value.trim();
+        if (!query) return;
+
+        showStatus('info', `Searching for "${query}"...`);
+        try {
+          const params = new URLSearchParams({
+            q: query,
+            format: 'json',
+            limit: '1',
+            countrycodes: 'us',
+          });
+          const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+            headers: { Accept: 'application/json' },
+          });
+          const rows = await resp.json();
+          if (!Array.isArray(rows) || rows.length === 0) {
+            showStatus('warn', `No U.S. location found for "${query}".`);
+            return;
+          }
+          const hit = rows[0];
+          const lat = Number(hit.lat);
+          const lon = Number(hit.lon);
+          map.setView([lat, lon], 12);
+          showStatus('success', `Jumped to ${hit.display_name}`);
+        } catch (err) {
+          showStatus('error', `Location search failed: ${err.message}`);
+        }
+      });
+
+      // Export Block-Level CSV
+      document.getElementById('exportCsvBtn').addEventListener('click', () => {
+        if (!latestAnalysis || !latestAnalysis.units.length) return;
+
+        const header = [
+          'GEOID',
+          'Pop_2020',
+          'Housing_Units_2020',
+          'Overlap_Fraction',
+          'Weighted_Pop_2020',
+          'Weighted_Housing_2020',
+          'Centroid_Inside',
+        ];
+        const lines = [header.join(',')];
+
+        latestAnalysis.units.forEach((u) => {
+          lines.push(
+            [
+              `"${u.geoid}"`,
+              u.pop2020,
+              u.hu2020,
+              u.ratio.toFixed(6),
+              u.weightedPop.toFixed(2),
+              u.weightedHu.toFixed(2),
+              u.centroidIn ? 'TRUE' : 'FALSE',
+            ].join(',')
+          );
+        });
+
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+        triggerDownload(blob, 'census_polygon_population_breakdown.csv');
+      });
+
+      // Export Active / Selected Polygon(s) as WGS84 GeoJSON
+      document.getElementById('exportGeoJsonBtn').addEventListener('click', () => {
+        if (!currentTargetFeature) return;
+
+        let exportObj;
+        if (importedPolygons.length > 0) {
+          const selectedFeatures = importedPolygons
+            .filter((p) => p.selected)
+            .map((p) => ({
+              type: 'Feature',
+              properties: {
+                ...(p.feature.properties || {}),
+                county_label: p.label,
+                area_sq_mi: Number(p.areaSqMi.toFixed(4)),
+              },
+              geometry: p.feature.geometry,
+            }));
+          exportObj = {
+            type: 'FeatureCollection',
+            features: selectedFeatures,
+          };
+        } else {
+          exportObj = {
+            type: 'FeatureCollection',
+            features: [currentTargetFeature],
+          };
+        }
+
+        const blob = new Blob([JSON.stringify(exportObj, null, 2)], {
+          type: 'application/geo+json;charset=utf-8',
+        });
+        triggerDownload(blob, 'selected_boundary_wgs84.geojson');
+      });
+    })();
+  </script>
+</body>
+</html>
